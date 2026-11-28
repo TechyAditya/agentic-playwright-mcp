@@ -14,6 +14,10 @@ import {
   ensurePageState,
 } from "../../browser/pw-session.js";
 import {
+  closeTargetViaHttpCdp,
+  listPageTargetsViaHttpCdp,
+} from "../../browser/cdp-http.js";
+import {
   addTabToGroup,
   removeTabFromGroup,
   getTabsInGroup,
@@ -101,7 +105,19 @@ export function registerBrowserTabsTool(
       const cdp = config.cdpEndpoint;
 
       async function getScopedTabs() {
-        const allTabs = await listPagesViaPlaywright({ cdpUrl: cdp });
+        let allTabs: Array<{ targetId: string; title: string; url: string; type: string }>;
+        try {
+          allTabs = await listPagesViaPlaywright({ cdpUrl: cdp });
+        } catch (pwError) {
+          // When a frozen tab blocks Playwright's connectOverCDP, Chrome's HTTP
+          // /json/list endpoint usually still answers so agents can inspect and
+          // close the offending tab without killing Chrome.
+          try {
+            allTabs = await listPageTargetsViaHttpCdp(cdp);
+          } catch {
+            throw pwError;
+          }
+        }
         pruneStaleTargets(cdp, allTabs.map((tab) => tab.targetId));
 
         if (!groupId) {
@@ -285,24 +301,33 @@ export function registerBrowserTabsTool(
         }
 
         case "close": {
-          const tabs = await getScopedTabs();
+          const tabs = targetId ? [] : await getScopedTabs();
           const resolvedTargetId = await resolveTarget(tabs);
           const storedChromeTabId = getChromeTabId(cdp, resolvedTargetId);
+
+          const closeViaPlaywrightOrHttp = async () => {
+            try {
+              await closePageByTargetIdViaPlaywright({
+                cdpUrl: cdp,
+                targetId: resolvedTargetId,
+              });
+            } catch (pwError) {
+              try {
+                await closeTargetViaHttpCdp(cdp, resolvedTargetId);
+              } catch {
+                throw pwError;
+              }
+            }
+          };
 
           if (storedChromeTabId !== null) {
             try {
               await closeTabViaExtension(cdp, storedChromeTabId);
             } catch {
-              await closePageByTargetIdViaPlaywright({
-                cdpUrl: cdp,
-                targetId: resolvedTargetId,
-              });
+              await closeViaPlaywrightOrHttp();
             }
           } else {
-            await closePageByTargetIdViaPlaywright({
-              cdpUrl: cdp,
-              targetId: resolvedTargetId,
-            });
+            await closeViaPlaywrightOrHttp();
           }
 
           removeTabFromGroup(cdp, resolvedTargetId);

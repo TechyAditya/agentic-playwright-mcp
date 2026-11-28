@@ -393,7 +393,12 @@ export async function takeScreenshotViaPlaywright(opts: {
   const type = opts.type ?? "png";
 
   // Build screenshot options — quality only applies to jpeg
-  const screenshotOpts: { type: "png" | "jpeg"; fullPage?: boolean; quality?: number } = { type };
+  const screenshotOpts: {
+    type: "png" | "jpeg";
+    fullPage?: boolean;
+    quality?: number;
+    timeout?: number;
+  } = { type };
   if (type === "jpeg" && typeof opts.quality === "number") {
     screenshotOpts.quality = Math.max(1, Math.min(100, Math.floor(opts.quality)));
   }
@@ -414,7 +419,20 @@ export async function takeScreenshotViaPlaywright(opts: {
     buffer = await locator.screenshot(screenshotOpts);
   } else {
     screenshotOpts.fullPage = Boolean(opts.fullPage);
-    buffer = await page.screenshot(screenshotOpts);
+    screenshotOpts.timeout = 15_000;
+    try {
+      buffer = await page.screenshot(screenshotOpts);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/timeout/i.test(msg)) {
+        throw err;
+      }
+      buffer = await captureScreenshotViaCdpFallback(page, {
+        type,
+        quality: screenshotOpts.quality,
+        fullPage: Boolean(opts.fullPage),
+      });
+    }
   }
 
   // Resize if maxWidth specified and image is wider
@@ -423,6 +441,59 @@ export async function takeScreenshotViaPlaywright(opts: {
   }
 
   return { buffer };
+}
+
+/**
+ * Direct CDP screenshot fallback when Playwright's `page.screenshot()` times out
+ * (for example while fonts/animations stall or a Wayland display compositor has
+ * paused frame presentation while the monitor sleeps).
+ */
+async function captureScreenshotViaCdpFallback(
+  page: Page,
+  opts: { type: "png" | "jpeg"; quality?: number; fullPage: boolean },
+): Promise<Buffer> {
+  const session = await page.context().newCDPSession(page);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const params: {
+      format: "png" | "jpeg";
+      quality?: number;
+      fromSurface: boolean;
+      captureBeyondViewport?: boolean;
+    } = {
+      format: opts.type,
+      fromSurface: true,
+    };
+    if (opts.type === "jpeg" && typeof opts.quality === "number") {
+      params.quality = opts.quality;
+    }
+    if (opts.fullPage) {
+      params.captureBeyondViewport = true;
+    }
+
+    const result = await Promise.race([
+      session.send("Page.captureScreenshot", params) as Promise<{ data: string }>,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new Error(
+                "Screenshot timed out in both Playwright and CDP. If headed Chrome is running " +
+                  "on a sleeping Wayland display, wake the display or restart the daemon with --headless.",
+              ),
+            ),
+          5_000,
+        );
+      }),
+    ]);
+
+    return Buffer.from(result.data, "base64");
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+    await session.detach().catch(() => {});
+  }
 }
 
 /**

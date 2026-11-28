@@ -19,6 +19,8 @@ import {
   resizeViewportViaPlaywright,
 } from "../../browser/pw-tools-snapshot.js";
 import { handleDialogViaPlaywright } from "../../browser/pw-tools-downloads.js";
+import { closeTargetViaHttpCdp } from "../../browser/cdp-http.js";
+import { removeTabFromGroup } from "../../browser/tab-groups.js";
 
 export function registerBrowserPageTools(
   register: RegisterToolFn,
@@ -209,10 +211,25 @@ export function registerBrowserPageTools(
     async (args: { targetId?: string }) => {
       if (!config.cdpEndpoint) throw new Error("CDP endpoint not configured");
 
-      await closePageViaPlaywright({
-        cdpUrl: config.cdpEndpoint,
-        targetId: args.targetId,
-      });
+      try {
+        await closePageViaPlaywright({
+          cdpUrl: config.cdpEndpoint,
+          targetId: args.targetId,
+        });
+      } catch (pwError) {
+        if (!args.targetId) {
+          throw pwError;
+        }
+        try {
+          await closeTargetViaHttpCdp(config.cdpEndpoint, args.targetId);
+        } catch {
+          throw pwError;
+        }
+      }
+
+      if (args.targetId) {
+        removeTabFromGroup(config.cdpEndpoint, args.targetId);
+      }
 
       return "**Closed** tab";
     }

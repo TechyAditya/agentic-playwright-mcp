@@ -19,22 +19,24 @@ import type {
 } from "playwright-core";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
-import path from "node:path";
 import os from "node:os";
+import path from "node:path";
 import { formatErrorMessage } from "../utils/errors.js";
+import { getRefsStoreDir } from "../utils/data-dir.js";
 import { getHeadersWithAuth } from "./cdp.helpers.js";
+import { listPageTargetsViaHttpCdp } from "./cdp-http.js";
 import { getChromeWebSocketUrl } from "./chrome.js";
 import { STEALTH_SCRIPT } from "./stealth.js";
 import { inheritGroupFromOpener } from "./tab-groups.js";
 
 // ---------- Persistent ref store (file-based) ----------
-const REFS_STORE_DIR = path.join(os.tmpdir(), "agentic-playwright-mcp-refs");
 const REFS_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
 function ensureRefsDir(): void {
   try {
-    if (!fs.existsSync(REFS_STORE_DIR)) {
-      fs.mkdirSync(REFS_STORE_DIR, { recursive: true });
+    const dir = getRefsStoreDir();
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
   } catch {
     // best-effort
@@ -44,7 +46,7 @@ function ensureRefsDir(): void {
 function refsFilePath(key: string): string {
   // Sanitise key for filename
   const safe = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 200);
-  return path.join(REFS_STORE_DIR, `${safe}.json`);
+  return path.join(getRefsStoreDir(), `${safe}.json`);
 }
 
 function persistRefs(key: string, entry: RoleRefsCacheEntry): void {
@@ -610,11 +612,23 @@ async function connectBrowser(cdpUrl: string): Promise<ConnectedBrowser> {
         await new Promise((r) => setTimeout(r, delay));
       }
     }
+    const baseMessage = lastErr ? formatErrorMessage(lastErr) : "CDP connect failed";
+    const httpTargets = await listPageTargetsViaHttpCdp(normalized, 2000).catch(() => null);
+    if (httpTargets && httpTargets.length > 0) {
+      const sample = httpTargets
+        .slice(0, 5)
+        .map((t) => `${t.targetId} (${t.url || t.title || "blank"})`)
+        .join(", ");
+      throw new Error(
+        `${baseMessage}. Chrome's CDP HTTP endpoint is still responding with ${httpTargets.length} open tab(s) ` +
+          `[${sample}], so one page may be blocking the browser. Run browser_tabs({ action: "list" }) and ` +
+          `browser_tabs({ action: "close", targetId: "<id>" }) to close the stuck tab without killing Chrome.`,
+      );
+    }
     if (lastErr instanceof Error) {
       throw lastErr;
     }
-    const message = lastErr ? formatErrorMessage(lastErr) : "CDP connect failed";
-    throw new Error(message);
+    throw new Error(baseMessage);
   };
 
   connecting = connectWithRetry().finally(() => {
