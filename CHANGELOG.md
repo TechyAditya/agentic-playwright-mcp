@@ -5,14 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.0] - 2026-11-28
 
 ### Added
 
+- `--headless` / `--no-headless` (`HEADLESS` env) on both the server and `apmcp-daemon`,
+  launching Chrome with `--headless=new` and auto-selecting headless mode on Linux when no
+  display server is available (terminal-only VMs). Uses `--password-store=basic` only when
+  no D-Bus session bus is present so desktop headless runs keep keyring-encrypted cookies.
 - `apmcp-daemon start` and `restart` accept the Chrome options of the server
   (`--chrome-user-data-dir`, `--chrome-extensions`, `--chrome-executable`,
-  `--download-dir`, `--keep-alive`) and their environment variables, and pass them to the
-  daemon through `--config`.
+  `--download-dir`, `--keep-alive`, `--headless`) and their environment variables, and pass
+  them to the daemon through `--config`.
+- Linux desktop session environment discovery (`systemctl --user show-environment` and
+  Wayland/X11 socket probing with live-socket validation) when the MCP host runs from a
+  background `systemd --user` service.
+- Plain-HTTP CDP fallback (`/json/list`, `/json/close/<id>`) in `browser_tabs` (`list` and
+  `close`) and `browser_close` when a hung tab blocks Playwright's `connectOverCDP`, while
+  refusing index-based selection on HTTP-sorted tab lists.
+- Bounded 5-second direct CDP `Page.captureScreenshot` fallback (including full-page clip)
+  when Playwright's 15-second page screenshot times out.
+
+### Changed
+
+- Moved `daemon.lock`, `daemon.log`, and persisted `refs/` from `os.tmpdir()` into
+  `~/.agentic-playwright-mcp/` (respecting `APMCP_DATA_DIR`, normalized to an absolute path
+  and shared with `tab-groups.json`). Legacy `/tmp` locks from 1.2.2 are still discovered
+  on upgrade.
 
 ### Fixed
 
@@ -20,7 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unstable channels, `/usr/lib/chromium/chromium` and `/snap/bin/chromium` on Linux. Arch's
   `google-chrome` package installs only the stable launcher, so detection missed it. Existing
   locations keep their priority.
-- Accept `--no-keep-alive` on the server CLI, as the CLI reference documents.
+- Accept `--no-keep-alive` on the server CLI and parse `false`/`0`/`no`/`off` and
+  `true`/`1`/`yes`/`on` consistently for `KEEP_ALIVE` and `HEADLESS`.
+- Atomic lock acquisition (`wx`), owner-checked lock release, and Linux `/proc/<pid>/cmdline`
+  validation so reused PIDs after reboot are never signalled.
+- Keep Chrome's child handle referenced so non-`keepAlive` daemons stay alive alongside
+  Chrome, monitor adopted Chrome instances to clean up locks when Chrome exits, terminate
+  the detached Chrome process group on POSIX shutdown, wait for daemon/CDP teardown in
+  `apmcp-daemon stop` and `restart`, and keep daemon log writes from aborting shutdown.
+- Bound `page.title()` (2s) and Playwright `list`/`close` calls (30s) so a busy tab triggers
+  the HTTP CDP fallback instead of hanging indefinitely.
 
 ## [1.2.2] - 2026-09-27
 
