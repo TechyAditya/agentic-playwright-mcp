@@ -5,10 +5,9 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { getDaemonLockFile } from "../utils/data-dir.js";
 
-const DAEMON_LOCK_FILE = path.join(os.tmpdir(), "agentic-playwright-mcp-daemon.lock");
 const CDP_PORT = 9223; // Use dedicated port to avoid conflicts with existing Chrome
 
 export interface DaemonConfig {
@@ -17,6 +16,7 @@ export interface DaemonConfig {
   chromeExecutable?: string;
   downloadDir?: string;
   keepAlive?: boolean;
+  headless?: boolean;
 }
 
 export class DaemonManager {
@@ -24,16 +24,21 @@ export class DaemonManager {
    * Ensure daemon is running, start if needed
    */
   static async ensureDaemonRunning(config?: DaemonConfig): Promise<void> {
-    // Check if daemon is already running
-    if (this.isDaemonRunning()) {
-      console.error("✓ Chrome daemon already running");
+    // Reuse Chrome if CDP is already reachable (for example across different
+    // APMCP_DATA_DIR values or an already-running daemon).
+    if (await this.isChromeReachable()) {
+      console.error("✓ Chrome already reachable on CDP port");
       return;
     }
 
-    console.error("Starting Chrome daemon...");
-    await this.startDaemon(config);
+    if (this.isDaemonRunning()) {
+      console.error("✓ Chrome daemon already running; waiting for CDP...");
+    } else {
+      console.error("Starting Chrome daemon...");
+      await this.startDaemon(config);
+    }
 
-    // Wait for daemon to be ready
+    // Wait for Chrome to be ready
     for (let i = 0; i < 60; i++) {
       await new Promise((resolve) => setTimeout(resolve, 500));
       if (await this.isChromeReachable()) {
@@ -46,18 +51,23 @@ export class DaemonManager {
   }
 
   private static isDaemonRunning(): boolean {
-    if (!fs.existsSync(DAEMON_LOCK_FILE)) {
+    const lockFile = getDaemonLockFile();
+    if (!fs.existsSync(lockFile)) {
       return false;
     }
 
     try {
-      const pid = parseInt(fs.readFileSync(DAEMON_LOCK_FILE, "utf-8").trim());
+      const pid = parseInt(fs.readFileSync(lockFile, "utf-8").trim());
       // Check if process is still running
       process.kill(pid, 0);
       return true;
     } catch {
       // Process not running, remove stale lock file
-      fs.unlinkSync(DAEMON_LOCK_FILE);
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {
+        // Already removed by another process.
+      }
       return false;
     }
   }

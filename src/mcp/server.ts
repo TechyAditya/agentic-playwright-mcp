@@ -133,6 +133,7 @@ export async function createMCPServer(
           chromeExecutable: config.chromeExecutable,
           downloadDir: config.downloadDir,
           keepAlive: config.keepAlive,
+          headless: config.headless,
         });
       }
       await ensureBundledTabGrouper();

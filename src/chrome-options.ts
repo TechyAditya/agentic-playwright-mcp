@@ -11,6 +11,7 @@ export interface ChromeOptionValues {
   chromeExecutable?: string;
   downloadDir?: string;
   keepAlive?: boolean;
+  headless?: boolean;
 }
 
 /** Chrome settings in the shape the server config and the daemon `--config` JSON use. */
@@ -20,6 +21,18 @@ export interface ChromeConfig {
   chromeExecutable?: string;
   downloadDir?: string;
   keepAlive?: boolean;
+  headless?: boolean;
+}
+
+function parseOptionalBooleanEnv(value: string | undefined): boolean | undefined {
+  if (value === undefined || value.trim() === "") {
+    return undefined;
+  }
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -53,7 +66,13 @@ export function addChromeOptions(command: Command): Command {
       "Auto-restart daemon-managed Chrome if it exits (use --no-keep-alive to disable)",
       process.env.KEEP_ALIVE ? process.env.KEEP_ALIVE !== "false" : false
     )
-    .addOption(new Option("--no-keep-alive").hideHelp());
+    .addOption(new Option("--no-keep-alive").hideHelp())
+    .option(
+      "--headless",
+      "Run Chrome headless (--headless=new; auto on Linux without a display, --no-headless forces headed)",
+      parseOptionalBooleanEnv(process.env.HEADLESS)
+    )
+    .addOption(new Option("--no-headless").hideHelp());
 
   return command;
 }
@@ -71,5 +90,6 @@ export function chromeConfigFromOptions(options: ChromeOptionValues): ChromeConf
     chromeExecutable: options.chromeExecutable,
     downloadDir: options.downloadDir,
     keepAlive: options.keepAlive,
+    headless: options.headless,
   };
 }

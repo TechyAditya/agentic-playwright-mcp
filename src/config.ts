@@ -46,6 +46,12 @@ export interface ServerConfig {
   keepAlive?: boolean;
 
   /**
+   * Run daemon-managed Chrome in headless mode (--headless=new).
+   * When omitted, Linux launches headless automatically if no display server is available.
+   */
+  headless?: boolean;
+
+  /**
    * Root directory for checkpoint manifests, artifacts, and generated reports
    * Default: ~/.agentic-playwright-mcp/checkpoints
    */
