@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findRunningDaemon, isDaemonProcess, readDaemonPid } from "../src/daemon/lock.js";
+import {
+  acquireDaemonLock,
+  findRunningDaemon,
+  isDaemonProcess,
+  readDaemonPid,
+  releaseDaemonLock,
+} from "../src/daemon/lock.js";
 
 let dir: string;
 
@@ -38,5 +44,29 @@ describe("daemon lock", () => {
 
   it("checks only the data-dir lock when APMCP_DATA_DIR is set", () => {
     expect(findRunningDaemon({ APMCP_DATA_DIR: dir })).toBeNull();
+  });
+
+  it("acquires the lock atomically and refuses to overwrite a live daemon's lock", () => {
+    const lockFile = join(dir, "daemon.lock");
+    const livePids = new Set([4242]);
+
+    expect(acquireDaemonLock(lockFile, 4242, (p) => livePids.has(p))).toBe(true);
+    expect(readFileSync(lockFile, "utf-8")).toBe("4242");
+
+    // Second daemon starting concurrently must lose without touching the lock.
+    expect(acquireDaemonLock(lockFile, 9999, (p) => livePids.has(p))).toBe(false);
+    expect(readFileSync(lockFile, "utf-8")).toBe("4242");
+
+    // Releasing with a non-owner pid leaves the live daemon's lock intact.
+    releaseDaemonLock(lockFile, 9999);
+    expect(existsSync(lockFile)).toBe(true);
+
+    // Once the live daemon dies, a new daemon cleans the stale lock and acquires it.
+    livePids.delete(4242);
+    expect(acquireDaemonLock(lockFile, 9999, (p) => livePids.has(p))).toBe(true);
+    expect(readFileSync(lockFile, "utf-8")).toBe("9999");
+
+    releaseDaemonLock(lockFile, 9999);
+    expect(existsSync(lockFile)).toBe(false);
   });
 });

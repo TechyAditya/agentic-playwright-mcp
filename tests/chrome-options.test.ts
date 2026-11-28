@@ -90,13 +90,21 @@ describe("addChromeOptions", () => {
     expect(parseWith([]).headless).toBe(true);
   });
 
-  it("disables headless with --no-headless even when HEADLESS=true, and treats HEADLESS=false as false", () => {
+  it("disables headless with --no-headless even when HEADLESS=true, and treats HEADLESS=false/off/no/0 as false", () => {
     vi.stubEnv("HEADLESS", "true");
     expect(parseWith(["--no-headless"]).headless).toBe(false);
 
-    vi.stubEnv("HEADLESS", "false");
-    expect(parseWith([]).headless).toBe(false);
+    for (const falsy of ["false", "0", "no", "off", "OFF"]) {
+      vi.stubEnv("HEADLESS", falsy);
+      expect(parseWith([]).headless).toBe(false);
+    }
     expect(parseWith(["--headless"]).headless).toBe(true);
+
+    vi.stubEnv("HEADLESS", "1");
+    expect(parseWith([]).headless).toBe(true);
+
+    vi.stubEnv("KEEP_ALIVE", "off");
+    expect(parseWith([]).keepAlive).toBe(false);
   });
 
   it("hides --no-headless from help output", () => {

@@ -10,8 +10,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
+import { getDataDir } from "../utils/data-dir.js";
 
 interface StoredTabGroup {
   color: string;
@@ -53,7 +53,7 @@ export function isValidColor(c: string): c is TabGroupColor {
   return (VALID_COLORS as readonly string[]).includes(c);
 }
 
-const DATA_DIR = process.env.APMCP_DATA_DIR || join(homedir(), ".agentic-playwright-mcp");
+const DATA_DIR = getDataDir();
 const REGISTRY_PATH = join(DATA_DIR, "tab-groups.json");
 const LOCK_PATH = `${REGISTRY_PATH}.lock`;
 

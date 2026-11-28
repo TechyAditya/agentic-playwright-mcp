@@ -39,7 +39,10 @@ export function isDaemonProcess(pid: number): boolean {
 }
 
 /** Pid recorded in `lockFile` when it names a live daemon. Removes a stale lock. */
-export function readDaemonPid(lockFile: string): number | null {
+export function readDaemonPid(
+  lockFile: string,
+  checkProcess: (pid: number) => boolean = isDaemonProcess,
+): number | null {
   let raw: string;
   try {
     raw = fs.readFileSync(lockFile, "utf-8");
@@ -47,7 +50,7 @@ export function readDaemonPid(lockFile: string): number | null {
     return null;
   }
   const pid = parseInt(raw.trim(), 10);
-  if (isDaemonProcess(pid)) {
+  if (checkProcess(pid)) {
     return pid;
   }
   try {
@@ -56,6 +59,51 @@ export function readDaemonPid(lockFile: string): number | null {
     // Already removed by another process.
   }
   return null;
+}
+
+/**
+ * Atomically acquire `lockFile` for `pid` using exclusive creation (`wx`).
+ * Returns false if another live daemon already holds the lock.
+ */
+export function acquireDaemonLock(
+  lockFile: string,
+  pid: number = process.pid,
+  checkProcess: (candidatePid: number) => boolean = isDaemonProcess,
+): boolean {
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(lockFile, String(pid), { flag: "wx" });
+      return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") {
+        throw error;
+      }
+      const owner = readDaemonPid(lockFile, checkProcess);
+      if (owner !== null && owner !== pid) {
+        return false;
+      }
+      if (owner === pid) {
+        return true;
+      }
+      // Stale lock was removed by readDaemonPid; retry once.
+    }
+  }
+  return false;
+}
+
+/** Remove `lockFile` only if it is still owned by `pid`. */
+export function releaseDaemonLock(lockFile: string, pid: number = process.pid): void {
+  try {
+    const raw = fs.readFileSync(lockFile, "utf-8").trim();
+    if (parseInt(raw, 10) !== pid) {
+      return;
+    }
+    fs.unlinkSync(lockFile);
+  } catch {
+    // Already removed or unreadable.
+  }
 }
 
 /**

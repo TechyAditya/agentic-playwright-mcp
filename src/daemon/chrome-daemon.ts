@@ -14,7 +14,7 @@ import { globSync } from "glob";
 import { resolveExtensions } from "../utils/extension-installer.js";
 import { loadUnpackedExtension } from "../browser/chrome-tab-groups.js";
 import { getDaemonLockFile, getDaemonLogFile } from "../utils/data-dir.js";
-import { findRunningDaemon } from "./lock.js";
+import { acquireDaemonLock, findRunningDaemon, releaseDaemonLock } from "./lock.js";
 import {
   buildChromeLaunchArgs,
   resolveLinuxDisplayEnv,
@@ -124,6 +124,7 @@ class ChromeDaemon {
   private config: ChromeDaemonConfig;
   private extensionPaths: string[] = [];
   private extensionsLoaded = false;
+  private ownsLock = false;
 
   constructor(config?: ChromeDaemonConfig) {
     this.config = config || {};
@@ -134,30 +135,29 @@ class ChromeDaemon {
   }
 
   async start() {
-    // Check if daemon is already running
-    if (this.isDaemonRunning()) {
+    // Check if another daemon is already running (including a legacy 1.2.2 lock)
+    // and atomically acquire our lock file so simultaneous starts cannot both win.
+    if (this.isDaemonRunning() || !acquireDaemonLock(getDaemonLockFile(), process.pid)) {
       this.log("Daemon already running, exiting");
       process.exit(0);
     }
-
-    // Create lock file
-    this.createLockFile();
+    this.ownsLock = true;
 
     // Handle cleanup on exit
-    process.on("SIGINT", () => this.shutdown());
-    process.on("SIGTERM", () => this.shutdown());
-    process.on("SIGHUP", () => this.shutdown());
-    process.on("SIGQUIT", () => this.shutdown());
+    process.on("SIGINT", () => void this.shutdown());
+    process.on("SIGTERM", () => void this.shutdown());
+    process.on("SIGHUP", () => void this.shutdown());
+    process.on("SIGQUIT", () => void this.shutdown());
     process.on("exit", () => this.cleanup());
 
     // Handle unexpected errors to ensure cleanup
     process.on("uncaughtException", (err) => {
       this.log(`Uncaught exception: ${err.message}`);
-      this.shutdown();
+      void this.shutdown();
     });
     process.on("unhandledRejection", (reason) => {
       this.log(`Unhandled rejection: ${reason}`);
-      this.shutdown();
+      void this.shutdown();
     });
 
     this.log("Chrome daemon started");
@@ -168,9 +168,20 @@ class ChromeDaemon {
     // Start Chrome and keep it alive
     await this.ensureChromeRunning();
 
-    // Monitor Chrome process only when keep-alive mode is enabled.
+    // Monitor Chrome process: restart in keep-alive mode, or exit cleanly if we
+    // adopted an existing Chrome instance (no child handle) and it later closes.
     if (this.shouldKeepAlive()) {
-      this.monitorInterval = setInterval(() => this.ensureChromeRunning(), 5000);
+      this.monitorInterval = setInterval(() => void this.ensureChromeRunning(), 5000);
+    } else if (!this.chromeProcess) {
+      this.log("Adopted existing Chrome; daemon will exit once Chrome closes");
+      this.monitorInterval = setInterval(() => {
+        void this.isChromeReachable().then((reachable) => {
+          if (!reachable && !this.chromeProcess) {
+            this.log("Adopted Chrome closed; shutting down daemon");
+            void this.shutdown();
+          }
+        });
+      }, 5000);
     } else {
       this.log("Keep-alive disabled; daemon will not restart Chrome after exit");
     }
@@ -179,12 +190,6 @@ class ChromeDaemon {
   private isDaemonRunning(): boolean {
     const running = findRunningDaemon();
     return running !== null && running.pid !== process.pid;
-  }
-
-  private createLockFile() {
-    const lockFile = getDaemonLockFile();
-    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
-    fs.writeFileSync(lockFile, String(process.pid));
   }
 
   private async ensureChromeRunning() {
@@ -490,7 +495,7 @@ class ChromeDaemon {
     return found;
   }
 
-  private shutdown() {
+  private async shutdown() {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
 
@@ -502,16 +507,23 @@ class ChromeDaemon {
       this.monitorInterval = null;
     }
 
-    if (this.chromeProcess && !this.chromeProcess.killed) {
+    const child = this.chromeProcess;
+    if (child && !child.killed) {
       this.log("Stopping Chrome...");
-      if (process.platform !== "win32" && typeof this.chromeProcess.pid === "number") {
+      if (process.platform !== "win32" && typeof child.pid === "number") {
         try {
-          process.kill(-this.chromeProcess.pid, "SIGTERM");
+          process.kill(-child.pid, "SIGTERM");
         } catch {
-          this.chromeProcess.kill();
+          child.kill();
         }
       } else {
-        this.chromeProcess.kill();
+        child.kill();
+      }
+
+      // Wait briefly for Chrome to exit so a restart does not race the old process.
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && this.chromeProcess !== null) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
       }
     }
 
@@ -520,14 +532,11 @@ class ChromeDaemon {
   }
 
   private cleanup() {
-    const lockFile = getDaemonLockFile();
-    if (fs.existsSync(lockFile)) {
-      try {
-        fs.unlinkSync(lockFile);
-      } catch {
-        // Already removed.
-      }
+    if (!this.ownsLock) {
+      return;
     }
+    releaseDaemonLock(getDaemonLockFile(), process.pid);
+    this.ownsLock = false;
   }
 
   private log(message: string) {

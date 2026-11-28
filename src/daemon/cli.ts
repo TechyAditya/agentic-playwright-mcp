@@ -16,8 +16,10 @@ import {
   type ChromeConfig,
   type ChromeOptionValues,
 } from "../chrome-options.js";
-import { getDaemonLogFile } from "../utils/data-dir.js";
+import { getDaemonLogFile, getDataDir } from "../utils/data-dir.js";
 import { findRunningDaemon } from "./lock.js";
+
+const CDP_PORT = 9223;
 
 const { version } = createRequire(import.meta.url)("../../package.json") as {
   version: string;
@@ -39,9 +41,13 @@ function startDaemon(config: ChromeConfig = {}) {
   const __dirname = path.dirname(__filename);
   const daemonScript = path.join(__dirname, "chrome-daemon.js");
 
+  const env = process.env.APMCP_DATA_DIR?.trim()
+    ? { ...process.env, APMCP_DATA_DIR: getDataDir() }
+    : process.env;
   const daemon = spawn("node", [daemonScript, `--config=${JSON.stringify(config)}`], {
     detached: true,
     stdio: "ignore",
+    env,
   });
 
   daemon.unref();
@@ -49,18 +55,41 @@ function startDaemon(config: ChromeConfig = {}) {
   console.log("Log file:", getDaemonLogFile());
 }
 
-function stopDaemon() {
+async function isChromeReachable(): Promise<boolean> {
+  try {
+    const response = await fetch(`http://localhost:${CDP_PORT}/json/version`, {
+      signal: AbortSignal.timeout(500),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+function stopDaemon(): boolean {
   const pid = getDaemonPid();
   if (!pid) {
     console.log("Daemon not running");
-    return;
+    return false;
   }
 
   try {
     process.kill(pid, "SIGTERM");
     console.log("Daemon stopped (PID:", pid + ")");
+    return true;
   } catch (error) {
     console.error("Failed to stop daemon:", error);
+    return false;
+  }
+}
+
+async function waitForDaemonAndChromeStop(timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (findRunningDaemon() === null && !(await isChromeReachable())) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
 }
 
@@ -102,15 +131,21 @@ addChromeOptions(
 program
   .command("stop")
   .description("Stop the Chrome daemon")
-  .action(stopDaemon);
+  .action(async () => {
+    if (stopDaemon()) {
+      await waitForDaemonAndChromeStop();
+    }
+  });
 
 addChromeOptions(
   program
     .command("restart")
     .description("Restart the Chrome daemon")
-).action((options: ChromeOptionValues) => {
-  stopDaemon();
-  setTimeout(() => startDaemon(chromeConfigFromOptions(options)), 1000);
+).action(async (options: ChromeOptionValues) => {
+  if (stopDaemon()) {
+    await waitForDaemonAndChromeStop();
+  }
+  startDaemon(chromeConfigFromOptions(options));
 });
 
 program

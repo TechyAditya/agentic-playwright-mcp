@@ -256,10 +256,14 @@ describe("data-dir paths", () => {
     expect(getRefsStoreDir({}, "/home/tester")).toBe("/home/tester/.agentic-playwright-mcp/refs");
   });
 
-  it("respects APMCP_DATA_DIR override regardless of TMPDIR", () => {
+  it("respects APMCP_DATA_DIR override regardless of TMPDIR and resolves relative paths", () => {
     const env = { APMCP_DATA_DIR: "/var/tmp/custom-apmcp", TMPDIR: "/tmp/ephemeral-run-1" };
     expect(getDaemonLockFile(env, "/home/tester")).toBe("/var/tmp/custom-apmcp/daemon.lock");
     expect(getDaemonLogFile(env, "/home/tester")).toBe("/var/tmp/custom-apmcp/daemon.log");
     expect(getRefsStoreDir(env, "/home/tester")).toBe("/var/tmp/custom-apmcp/refs");
+
+    const rel = getDataDir({ APMCP_DATA_DIR: "./relative-apmcp-dir" }, "/home/tester");
+    expect(rel.startsWith("/")).toBe(true);
+    expect(rel.endsWith("/relative-apmcp-dir")).toBe(true);
   });
 });
