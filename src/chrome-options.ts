@@ -29,10 +29,13 @@ function parseOptionalBooleanEnv(value: string | undefined): boolean | undefined
     return undefined;
   }
   const normalized = value.trim().toLowerCase();
-  if (normalized === "false" || normalized === "0" || normalized === "no") {
+  if (normalized === "false" || normalized === "0" || normalized === "no" || normalized === "off") {
     return false;
   }
-  return true;
+  if (normalized === "true" || normalized === "1" || normalized === "yes" || normalized === "on") {
+    return true;
+  }
+  return undefined;
 }
 
 /**
@@ -64,7 +67,7 @@ export function addChromeOptions(command: Command): Command {
     .option(
       "--keep-alive",
       "Auto-restart daemon-managed Chrome if it exits (use --no-keep-alive to disable)",
-      process.env.KEEP_ALIVE ? process.env.KEEP_ALIVE !== "false" : false
+      parseOptionalBooleanEnv(process.env.KEEP_ALIVE) ?? false
     )
     .addOption(new Option("--no-keep-alive").hideHelp())
     .option(

@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getDataDir } from "../utils/data-dir.js";
 import { findRunningDaemon } from "./lock.js";
 
 const CDP_PORT = 9223; // Use dedicated port to avoid conflicts with existing Chrome
@@ -73,10 +74,14 @@ export class DaemonManager {
       args.push(`--config=${JSON.stringify(config)}`);
     }
 
-    // Start daemon as detached process
+    // Start daemon as detached process; normalize relative APMCP_DATA_DIR once.
+    const env = process.env.APMCP_DATA_DIR?.trim()
+      ? { ...process.env, APMCP_DATA_DIR: getDataDir() }
+      : process.env;
     const daemon = spawn("node", args, {
       detached: true,
       stdio: "ignore",
+      env,
     });
 
     daemon.unref();

@@ -15,7 +15,7 @@ export function getDataDir(
 ): string {
   const override = env.APMCP_DATA_DIR?.trim();
   if (override) {
-    return override;
+    return path.resolve(override);
   }
   return path.join(homeDir, ".agentic-playwright-mcp");
 }
