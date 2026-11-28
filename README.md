@@ -1,5 +1,7 @@
 # agentic-playwright-mcp
 
+[![npm version](https://img.shields.io/npm/v/agentic-playwright-mcp)](https://www.npmjs.com/package/agentic-playwright-mcp)
+
 `agentic-playwright-mcp` lets multiple agents control one Chrome instance without sending
 commands to the wrong tab. Each browser tool accepts a `targetId`. Agents can also use a
 `groupId` to list and control only their own tabs.
