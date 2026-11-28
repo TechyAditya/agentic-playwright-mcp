@@ -16,43 +16,21 @@ import {
   type ChromeConfig,
   type ChromeOptionValues,
 } from "../chrome-options.js";
-import { getDaemonLockFile, getDaemonLogFile } from "../utils/data-dir.js";
+import { getDaemonLogFile } from "../utils/data-dir.js";
+import { findRunningDaemon } from "./lock.js";
 
 const { version } = createRequire(import.meta.url)("../../package.json") as {
   version: string;
 };
 
-function isDaemonRunning(): boolean {
-  const lockFile = getDaemonLockFile();
-  if (!fs.existsSync(lockFile)) {
-    return false;
-  }
-
-  try {
-    const pid = parseInt(fs.readFileSync(lockFile, "utf-8").trim());
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    try {
-      fs.unlinkSync(lockFile);
-    } catch {
-      // Already removed.
-    }
-    return false;
-  }
-}
-
 function getDaemonPid(): number | null {
-  const lockFile = getDaemonLockFile();
-  if (!fs.existsSync(lockFile)) {
-    return null;
-  }
-  return parseInt(fs.readFileSync(lockFile, "utf-8").trim());
+  return findRunningDaemon()?.pid ?? null;
 }
 
 function startDaemon(config: ChromeConfig = {}) {
-  if (isDaemonRunning()) {
-    console.log("Daemon already running (PID:", getDaemonPid() + ")");
+  const running = getDaemonPid();
+  if (running !== null) {
+    console.log("Daemon already running (PID:", running + ")");
     console.log("Chrome options apply when the daemon starts. Run 'apmcp-daemon restart' to apply them.");
     return;
   }
@@ -87,15 +65,15 @@ function stopDaemon() {
 }
 
 function statusDaemon() {
-  const pid = getDaemonPid();
-  if (!pid) {
+  const running = findRunningDaemon();
+  if (!running) {
     console.log("Status: Not running");
     return;
   }
 
   console.log("Status: Running");
-  console.log("PID:", pid);
-  console.log("Lock file:", getDaemonLockFile());
+  console.log("PID:", running.pid);
+  console.log("Lock file:", running.lockFile);
   console.log("Log file:", getDaemonLogFile());
 }
 

@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getDaemonLockFile } from "../utils/data-dir.js";
+import { findRunningDaemon } from "./lock.js";
 
 const CDP_PORT = 9223; // Use dedicated port to avoid conflicts with existing Chrome
 
@@ -51,25 +51,7 @@ export class DaemonManager {
   }
 
   private static isDaemonRunning(): boolean {
-    const lockFile = getDaemonLockFile();
-    if (!fs.existsSync(lockFile)) {
-      return false;
-    }
-
-    try {
-      const pid = parseInt(fs.readFileSync(lockFile, "utf-8").trim());
-      // Check if process is still running
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      // Process not running, remove stale lock file
-      try {
-        fs.unlinkSync(lockFile);
-      } catch {
-        // Already removed by another process.
-      }
-      return false;
-    }
+    return findRunningDaemon() !== null;
   }
 
   private static async startDaemon(config?: DaemonConfig): Promise<void> {

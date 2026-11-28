@@ -79,6 +79,10 @@ describe("HTTP CDP fallback when Playwright connectOverCDP is blocked", () => {
     const listed = await tabsHandler({ action: "list" });
     expect(listed).toContain("STUCK123");
     expect(listed).toContain("https://stuck.example");
+    expect(listed).toContain("by targetId, not index");
+
+    await expect(tabsHandler({ action: "close", index: 0 })).rejects.toThrow(/Pass targetId/);
+    expect(closeHttp).not.toHaveBeenCalled();
 
     const closed = await tabsHandler({ action: "close", targetId: "STUCK123" });
     expect(closed).toContain("STUCK123");

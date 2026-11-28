@@ -35,6 +35,13 @@ import {
   listVisualTabGroups,
   listVisualTabs,
 } from "../../browser/chrome-tab-groups.js";
+import { withTimeout } from "../../utils/with-timeout.js";
+
+/**
+ * Longer than connectBrowser's retry budget (about 22 s), so a slow connect
+ * still finishes; a page that hangs after connect falls back to HTTP CDP.
+ */
+const PLAYWRIGHT_TAB_TIMEOUT_MS = 30_000;
 
 async function waitForPageTarget(cdpUrl: string, targetId: string) {
   let lastError: unknown;
@@ -103,17 +110,23 @@ export function registerBrowserTabsTool(
 
       const { action, groupId, url, index, targetId } = args;
       const cdp = config.cdpEndpoint;
+      let listedViaHttp = false;
 
       async function getScopedTabs() {
         let allTabs: Array<{ targetId: string; title: string; url: string; type: string }>;
         try {
-          allTabs = await listPagesViaPlaywright({ cdpUrl: cdp });
+          allTabs = await withTimeout(
+            listPagesViaPlaywright({ cdpUrl: cdp }),
+            PLAYWRIGHT_TAB_TIMEOUT_MS,
+            "Listing tabs through Playwright timed out",
+          );
         } catch (pwError) {
           // When a frozen tab blocks Playwright's connectOverCDP, Chrome's HTTP
           // /json/list endpoint usually still answers so agents can inspect and
           // close the offending tab without killing Chrome.
           try {
             allTabs = await listPageTargetsViaHttpCdp(cdp);
+            listedViaHttp = true;
           } catch {
             throw pwError;
           }
@@ -149,6 +162,14 @@ export function registerBrowserTabsTool(
         }
 
         if (typeof index === "number") {
+          if (listedViaHttp) {
+            // /json/list orders tabs by last activity, not in Playwright's
+            // order, so an index from an earlier list can name another tab.
+            throw new Error(
+              "Playwright cannot reach Chrome, so tab indexes are unreliable. " +
+                "Pass targetId from browser_tabs({ action: \"list\" }) instead of index.",
+            );
+          }
           const tab = scopedTabs[index];
           if (!tab) {
             throw new Error(
@@ -217,7 +238,11 @@ export function registerBrowserTabsTool(
             .join("\n\n");
 
           const label = groupId ? `in group ${groupId}` : "total";
-          return `**${tabs.length} tab(s)** ${label}\n\n${output}`;
+          const fallbackNote = listedViaHttp
+            ? "\n\nListed through Chrome's HTTP endpoint because Playwright cannot reach Chrome. " +
+              "Close or select these tabs by targetId, not index."
+            : "";
+          return `**${tabs.length} tab(s)** ${label}\n\n${output}${fallbackNote}`;
         }
 
         case "new": {
@@ -307,10 +332,14 @@ export function registerBrowserTabsTool(
 
           const closeViaPlaywrightOrHttp = async () => {
             try {
-              await closePageByTargetIdViaPlaywright({
-                cdpUrl: cdp,
-                targetId: resolvedTargetId,
-              });
+              await withTimeout(
+                closePageByTargetIdViaPlaywright({
+                  cdpUrl: cdp,
+                  targetId: resolvedTargetId,
+                }),
+                PLAYWRIGHT_TAB_TIMEOUT_MS,
+                "Closing the tab through Playwright timed out",
+              );
             } catch (pwError) {
               try {
                 await closeTargetViaHttpCdp(cdp, resolvedTargetId);

@@ -16,6 +16,7 @@ import path from "node:path";
 export const LINUX_DISPLAY_ENV_KEYS = [
   "DISPLAY",
   "WAYLAND_DISPLAY",
+  "XDG_RUNTIME_DIR",
   "XDG_SESSION_TYPE",
   "XDG_CURRENT_DESKTOP",
   "HYPRLAND_INSTANCE_SIGNATURE",
@@ -29,14 +30,20 @@ export interface LinuxDisplayProbe {
   readSystemdUserEnv: () => string | null;
   listDir: (dir: string) => string[];
   isSocket: (filePath: string) => boolean;
+  /** Owner uid of a file, or undefined when it cannot be read. */
+  ownerUid?: (filePath: string) => number | undefined;
   uid?: number;
 }
 
 export interface DisplayEnvResolution {
   env: NodeJS.ProcessEnv;
   hasDisplay: boolean;
+  /** A D-Bus session bus is reachable, so Chrome can use the desktop keyring. */
+  hasSessionBus: boolean;
   importedVars: string[];
 }
+
+const X11_SOCKET_DIR = "/tmp/.X11-unix";
 
 function defaultLinuxDisplayProbe(): LinuxDisplayProbe {
   return {
@@ -65,8 +72,58 @@ function defaultLinuxDisplayProbe(): LinuxDisplayProbe {
         return false;
       }
     },
+    ownerUid: (filePath: string) => {
+      try {
+        return fs.statSync(filePath).uid;
+      } catch {
+        return undefined;
+      }
+    },
     uid: typeof process.getuid === "function" ? process.getuid() : undefined,
   };
+}
+
+function runtimeDirFor(env: NodeJS.ProcessEnv, probe: LinuxDisplayProbe): string | undefined {
+  return env.XDG_RUNTIME_DIR || (probe.uid !== undefined ? `/run/user/${probe.uid}` : undefined);
+}
+
+function waylandSocketPath(display: string, runtimeDir: string | undefined): string | undefined {
+  if (path.isAbsolute(display)) {
+    return display;
+  }
+  return runtimeDir ? path.join(runtimeDir, display) : undefined;
+}
+
+/** Local X11 socket for a DISPLAY such as `:1` or `:1.0`; undefined for remote displays. */
+function x11SocketPath(display: string): string | undefined {
+  const match = /^(?:unix)?:(\d+)(?:\.\d+)?$/.exec(display);
+  return match ? path.join(X11_SOCKET_DIR, `X${match[1]}`) : undefined;
+}
+
+/**
+ * First local X server socket, preferring servers this user owns.
+ * Another user's server (a login greeter, a second seat) rejects our clients.
+ */
+function findX11Display(probe: LinuxDisplayProbe): string | undefined {
+  const sockets = probe
+    .listDir(X11_SOCKET_DIR)
+    .filter((name) => /^X\d+$/.test(name))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+    .filter((name) => probe.isSocket(path.join(X11_SOCKET_DIR, name)));
+  const owned = sockets.find(
+    (name) =>
+      probe.uid !== undefined && probe.ownerUid?.(path.join(X11_SOCKET_DIR, name)) === probe.uid,
+  );
+  const chosen = owned ?? sockets[0];
+  return chosen ? `:${chosen.slice(1)}` : undefined;
+}
+
+function hasSessionBus(env: NodeJS.ProcessEnv, probe: LinuxDisplayProbe): boolean {
+  if (env.DBUS_SESSION_BUS_ADDRESS) {
+    return true;
+  }
+  const runtimeDir = runtimeDirFor(env, probe);
+  return runtimeDir !== undefined && probe.isSocket(path.join(runtimeDir, "bus"));
 }
 
 /**
@@ -83,15 +140,24 @@ export function resolveLinuxDisplayEnv(options?: {
   const env: NodeJS.ProcessEnv = { ...baseEnv };
 
   if (platform !== "linux") {
-    return { env, hasDisplay: true, importedVars: [] };
-  }
-
-  if (env.DISPLAY || env.WAYLAND_DISPLAY) {
-    return { env, hasDisplay: true, importedVars: [] };
+    return { env, hasDisplay: true, hasSessionBus: true, importedVars: [] };
   }
 
   const probe = options?.probe ?? defaultLinuxDisplayProbe();
-  const importedVars: string[] = [];
+
+  if (env.DISPLAY || env.WAYLAND_DISPLAY) {
+    return { env, hasDisplay: true, hasSessionBus: hasSessionBus(env, probe), importedVars: [] };
+  }
+
+  const importedVars = new Set<string>();
+  const importVar = (key: string, value: string) => {
+    env[key] = value;
+    importedVars.add(key);
+  };
+  const dropVar = (key: string) => {
+    delete env[key];
+    importedVars.delete(key);
+  };
 
   const systemdOutput = probe.readSystemdUserEnv();
   if (systemdOutput) {
@@ -103,44 +169,56 @@ export function resolveLinuxDisplayEnv(options?: {
       const key = rawLine.slice(0, eqIndex);
       const value = rawLine.slice(eqIndex + 1);
       if (DISPLAY_KEY_SET.has(key) && !env[key] && value) {
-        env[key] = value;
-        importedVars.push(key);
+        importVar(key, value);
       }
+    }
+  }
+
+  // systemd keeps a compositor's variables after it exits; a stale value
+  // would launch headed Chrome against a missing server.
+  const runtimeDir = runtimeDirFor(env, probe);
+  if (env.WAYLAND_DISPLAY) {
+    const socket = waylandSocketPath(env.WAYLAND_DISPLAY, runtimeDir);
+    if (socket && !probe.isSocket(socket)) {
+      dropVar("WAYLAND_DISPLAY");
+    }
+  }
+  if (env.DISPLAY) {
+    const socket = x11SocketPath(env.DISPLAY);
+    if (socket && !probe.isSocket(socket)) {
+      dropVar("DISPLAY");
     }
   }
 
   // Fallback socket detection when systemd user env has not been populated.
-  if (!env.WAYLAND_DISPLAY) {
-    const runtimeDir =
-      env.XDG_RUNTIME_DIR || (probe.uid !== undefined ? `/run/user/${probe.uid}` : undefined);
-    if (runtimeDir) {
-      const entries = probe
-        .listDir(runtimeDir)
-        .filter((name) => /^wayland-\d+$/.test(name))
-        .sort();
-      for (const entry of entries) {
-        if (probe.isSocket(path.join(runtimeDir, entry))) {
-          env.WAYLAND_DISPLAY = entry;
-          importedVars.push("WAYLAND_DISPLAY");
-          if (!env.XDG_RUNTIME_DIR) {
-            env.XDG_RUNTIME_DIR = runtimeDir;
-            importedVars.push("XDG_RUNTIME_DIR");
-          }
-          break;
-        }
-      }
+  if (!env.WAYLAND_DISPLAY && runtimeDir) {
+    const entry = probe
+      .listDir(runtimeDir)
+      .filter((name) => /^wayland-\d+$/.test(name))
+      .sort()
+      .find((name) => probe.isSocket(path.join(runtimeDir, name)));
+    if (entry) {
+      importVar("WAYLAND_DISPLAY", entry);
     }
   }
 
-  if (!env.DISPLAY && probe.isSocket("/tmp/.X11-unix/X0")) {
-    env.DISPLAY = ":0";
-    importedVars.push("DISPLAY");
+  if (!env.DISPLAY) {
+    const display = findX11Display(probe);
+    if (display) {
+      importVar("DISPLAY", display);
+    }
+  }
+
+  // libwayland resolves a relative WAYLAND_DISPLAY against XDG_RUNTIME_DIR.
+  if (env.WAYLAND_DISPLAY && !env.XDG_RUNTIME_DIR && runtimeDir) {
+    importVar("XDG_RUNTIME_DIR", runtimeDir);
   }
 
   return {
     env,
     hasDisplay: Boolean(env.DISPLAY || env.WAYLAND_DISPLAY),
-    importedVars,
+    hasSessionBus: hasSessionBus(env, probe),
+    importedVars: [...importedVars],
   };
 }
 
@@ -168,6 +246,8 @@ export interface ChromeLaunchArgsOptions {
   downloadDir: string;
   extensionPaths: string[];
   headless: boolean;
+  /** Defaults to true, which leaves Chrome's password store on auto-detect. */
+  hasSessionBus?: boolean;
   platform?: NodeJS.Platform;
 }
 
@@ -185,9 +265,10 @@ export function buildChromeLaunchArgs(options: ChromeLaunchArgsOptions): string[
 
   if (options.headless) {
     args.push("--headless=new", "--window-size=1280,800");
-    if (platform === "linux") {
-      // Avoid hanging on absent D-Bus keyrings (gnome-keyring/kwallet) on
-      // terminal-only VMs and keep profile cookies portable across headless runs.
+    if (platform === "linux" && options.hasSessionBus === false) {
+      // Without a session bus there is no keyring to wait for. With one, keep
+      // the keyring: cookies a headed run encrypted with it (v11) cannot be
+      // decrypted under the basic store, and Chrome drops them.
       args.push("--password-store=basic");
     }
   } else {

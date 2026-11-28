@@ -14,6 +14,7 @@ import { globSync } from "glob";
 import { resolveExtensions } from "../utils/extension-installer.js";
 import { loadUnpackedExtension } from "../browser/chrome-tab-groups.js";
 import { getDaemonLockFile, getDaemonLogFile } from "../utils/data-dir.js";
+import { findRunningDaemon } from "./lock.js";
 import {
   buildChromeLaunchArgs,
   resolveLinuxDisplayEnv,
@@ -176,25 +177,8 @@ class ChromeDaemon {
   }
 
   private isDaemonRunning(): boolean {
-    const lockFile = getDaemonLockFile();
-    if (!fs.existsSync(lockFile)) {
-      return false;
-    }
-
-    try {
-      const pid = parseInt(fs.readFileSync(lockFile, "utf-8").trim());
-      // Check if process is still running
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      // Process not running, remove stale lock file
-      try {
-        fs.unlinkSync(lockFile);
-      } catch {
-        // Already removed.
-      }
-      return false;
-    }
+    const running = findRunningDaemon();
+    return running !== null && running.pid !== process.pid;
   }
 
   private createLockFile() {
@@ -416,6 +400,7 @@ class ChromeDaemon {
       downloadDir,
       extensionPaths: this.extensionPaths,
       headless,
+      hasSessionBus: display.hasSessionBus,
       platform: process.platform,
     });
 
@@ -439,7 +424,8 @@ class ChromeDaemon {
       }
     });
 
-    this.chromeProcess.unref();
+    // Keep the child referenced: without keep-alive nothing else holds the
+    // event loop, and the daemon would exit, drop its lock, and orphan Chrome.
     this.log(`Chrome started (PID: ${this.chromeProcess.pid})`);
 
     // Wait for Chrome to be ready
@@ -551,10 +537,15 @@ class ChromeDaemon {
     // Log to console
     console.error(logLine.trim());
 
-    // Log to file
-    const logFile = getDaemonLogFile();
-    fs.mkdirSync(path.dirname(logFile), { recursive: true });
-    fs.appendFileSync(logFile, logLine);
+    // Log to file. Best-effort: shutdown logs before it stops Chrome, so a
+    // failed write must not skip the kill.
+    try {
+      const logFile = getDaemonLogFile();
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      fs.appendFileSync(logFile, logLine);
+    } catch {
+      // Console output above still has the message.
+    }
   }
 }
 
