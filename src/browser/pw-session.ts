@@ -23,6 +23,7 @@ import os from "node:os";
 import path from "node:path";
 import { formatErrorMessage } from "../utils/errors.js";
 import { getRefsStoreDir } from "../utils/data-dir.js";
+import { withTimeout } from "../utils/with-timeout.js";
 import { getHeadersWithAuth } from "./cdp.helpers.js";
 import { listPageTargetsViaHttpCdp } from "./cdp-http.js";
 import { getChromeWebSocketUrl } from "./chrome.js";
@@ -849,7 +850,9 @@ export async function listPagesViaPlaywright(opts: { cdpUrl: string }): Promise<
     if (tid) {
       results.push({
         targetId: tid,
-        title: await page.title().catch(() => ""),
+        // page.title() evaluates in the page and never returns while its
+        // main thread is busy, which would hang the whole list.
+        title: await withTimeout(page.title(), 2000, "title timed out").catch(() => ""),
         url: page.url(),
         type: "page",
       });

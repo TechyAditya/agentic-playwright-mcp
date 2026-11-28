@@ -73,6 +73,7 @@ describe("resolveLinuxDisplayEnv", () => {
             "HYPRLAND_INSTANCE_SIGNATURE=abc123",
             "UNRELATED_SECRET=nope",
           ].join("\n"),
+        isSocket: (p) => p === "/run/user/1000/wayland-1" || p === "/tmp/.X11-unix/X0",
       }),
     });
 
@@ -90,7 +91,12 @@ describe("resolveLinuxDisplayEnv", () => {
       platform: "linux",
       env: { XDG_RUNTIME_DIR: "/run/user/1000" },
       probe: makeProbe({
-        listDir: (dir) => (dir === "/run/user/1000" ? ["bus", "wayland-0", "wayland-1"] : []),
+        listDir: (dir) =>
+          dir === "/run/user/1000"
+            ? ["bus", "wayland-0", "wayland-1"]
+            : dir === "/tmp/.X11-unix"
+              ? ["X0"]
+              : [],
         isSocket: (p) => p === "/run/user/1000/wayland-1" || p === "/tmp/.X11-unix/X0",
       }),
     });
@@ -98,6 +104,68 @@ describe("resolveLinuxDisplayEnv", () => {
     expect(res.hasDisplay).toBe(true);
     expect(res.env.WAYLAND_DISPLAY).toBe("wayland-1");
     expect(res.env.DISPLAY).toBe(":0");
+  });
+
+  it("drops systemd display vars whose sockets are gone and falls back to headless", () => {
+    const res = resolveLinuxDisplayEnv({
+      platform: "linux",
+      env: { XDG_RUNTIME_DIR: "/run/user/1000" },
+      probe: makeProbe({
+        readSystemdUserEnv: () => "WAYLAND_DISPLAY=wayland-1\nDISPLAY=:1\n",
+      }),
+    });
+
+    expect(res.hasDisplay).toBe(false);
+    expect(res.env.WAYLAND_DISPLAY).toBeUndefined();
+    expect(res.env.DISPLAY).toBeUndefined();
+    expect(res.importedVars).toEqual([]);
+  });
+
+  it("prefers an X server this user owns over another user's :0", () => {
+    const res = resolveLinuxDisplayEnv({
+      platform: "linux",
+      env: {},
+      probe: makeProbe({
+        listDir: (dir) => (dir === "/tmp/.X11-unix" ? ["X0", "X10", "X2"] : []),
+        isSocket: (p) => p.startsWith("/tmp/.X11-unix/X"),
+        ownerUid: (p) => (p === "/tmp/.X11-unix/X2" ? 1000 : 120),
+      }),
+    });
+
+    expect(res.env.DISPLAY).toBe(":2");
+  });
+
+  it("sets XDG_RUNTIME_DIR when importing a relative WAYLAND_DISPLAY without one", () => {
+    const res = resolveLinuxDisplayEnv({
+      platform: "linux",
+      env: {},
+      probe: makeProbe({
+        readSystemdUserEnv: () => "WAYLAND_DISPLAY=wayland-1\n",
+        isSocket: (p) => p === "/run/user/1000/wayland-1",
+      }),
+    });
+
+    expect(res.env.WAYLAND_DISPLAY).toBe("wayland-1");
+    expect(res.env.XDG_RUNTIME_DIR).toBe("/run/user/1000");
+    expect(res.importedVars).toContain("XDG_RUNTIME_DIR");
+  });
+
+  it("detects the D-Bus session bus from the env or the runtime socket", () => {
+    const fromEnv = resolveLinuxDisplayEnv({
+      platform: "linux",
+      env: { DISPLAY: ":0", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+      probe: makeProbe(),
+    });
+    const fromSocket = resolveLinuxDisplayEnv({
+      platform: "linux",
+      env: {},
+      probe: makeProbe({ isSocket: (p) => p === "/run/user/1000/bus" }),
+    });
+    const none = resolveLinuxDisplayEnv({ platform: "linux", env: {}, probe: makeProbe() });
+
+    expect(fromEnv.hasSessionBus).toBe(true);
+    expect(fromSocket.hasSessionBus).toBe(true);
+    expect(none.hasSessionBus).toBe(false);
   });
 
   it("reports hasDisplay=false on a terminal-only Linux VM with no display server", () => {
@@ -129,13 +197,14 @@ describe("shouldUseHeadless", () => {
 });
 
 describe("buildChromeLaunchArgs", () => {
-  it("uses --headless=new, window size, basic password store on Linux, and about:blank when headless", () => {
+  it("uses --headless=new, window size, basic password store without a session bus, and about:blank when headless", () => {
     const args = buildChromeLaunchArgs({
       cdpPort: 9223,
       userDataDir: "/tmp/profile",
       downloadDir: "/tmp/downloads",
       extensionPaths: ["/ext/tab-grouper"],
       headless: true,
+      hasSessionBus: false,
       platform: "linux",
     });
 
@@ -145,6 +214,21 @@ describe("buildChromeLaunchArgs", () => {
     expect(args).not.toContain("--no-startup-window");
     expect(args[args.length - 1]).toBe("about:blank");
     expect(args).toContain("--load-extension=/ext/tab-grouper");
+  });
+
+  it("keeps the desktop keyring when headless with a session bus", () => {
+    const args = buildChromeLaunchArgs({
+      cdpPort: 9223,
+      userDataDir: "/tmp/profile",
+      downloadDir: "/tmp/downloads",
+      extensionPaths: [],
+      headless: true,
+      hasSessionBus: true,
+      platform: "linux",
+    });
+
+    expect(args).toContain("--headless=new");
+    expect(args).not.toContain("--password-store=basic");
   });
 
   it("uses --no-startup-window and omits headless flags when headed", () => {

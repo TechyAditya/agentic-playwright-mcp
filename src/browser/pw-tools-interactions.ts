@@ -4,7 +4,8 @@
  * License: MIT
  */
 
-import type { Locator, Page } from "playwright";
+import type { CDPSession, Locator, Page } from "playwright";
+import { withTimeout } from "../utils/with-timeout.js";
 import {
   ensurePageState,
   getPageForTargetId,
@@ -452,14 +453,23 @@ async function captureScreenshotViaCdpFallback(
   page: Page,
   opts: { type: "png" | "jpeg"; quality?: number; fullPage: boolean },
 ): Promise<Buffer> {
-  const session = await page.context().newCDPSession(page);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
+  let session: CDPSession | undefined;
+  let finished = false;
+
+  const capture = async (): Promise<Buffer> => {
+    const attached = await page.context().newCDPSession(page);
+    if (finished) {
+      void attached.detach().catch(() => {});
+      throw new Error("CDP screenshot attach finished after the timeout");
+    }
+    session = attached;
+
     const params: {
       format: "png" | "jpeg";
       quality?: number;
       fromSurface: boolean;
       captureBeyondViewport?: boolean;
+      clip?: { x: number; y: number; width: number; height: number; scale: number };
     } = {
       format: opts.type,
       fromSurface: true,
@@ -468,31 +478,37 @@ async function captureScreenshotViaCdpFallback(
       params.quality = opts.quality;
     }
     if (opts.fullPage) {
+      // Without a clip, Page.captureScreenshot returns only the viewport.
+      const metrics = (await attached.send("Page.getLayoutMetrics")) as {
+        cssContentSize?: { width: number; height: number };
+        contentSize: { width: number; height: number };
+      };
+      const size = metrics.cssContentSize ?? metrics.contentSize;
       params.captureBeyondViewport = true;
+      params.clip = {
+        x: 0,
+        y: 0,
+        width: Math.ceil(size.width),
+        height: Math.ceil(size.height),
+        scale: 1,
+      };
     }
 
-    const result = await Promise.race([
-      session.send("Page.captureScreenshot", params) as Promise<{ data: string }>,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () =>
-            reject(
-              new Error(
-                "Screenshot timed out in both Playwright and CDP. If headed Chrome is running " +
-                  "on a sleeping Wayland display, wake the display or restart the daemon with --headless.",
-              ),
-            ),
-          5_000,
-        );
-      }),
-    ]);
-
+    const result = (await attached.send("Page.captureScreenshot", params)) as { data: string };
     return Buffer.from(result.data, "base64");
+  };
+
+  try {
+    return await withTimeout(
+      capture(),
+      5_000,
+      "Screenshot timed out in both Playwright and CDP. If headed Chrome is running " +
+        "on a sleeping Wayland display, wake the display or restart the daemon with --headless.",
+    );
   } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-    await session.detach().catch(() => {});
+    finished = true;
+    // Not awaited: detaching from a wedged page can hang as well.
+    void session?.detach().catch(() => {});
   }
 }
 

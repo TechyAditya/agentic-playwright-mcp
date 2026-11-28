@@ -21,7 +21,7 @@ Each option has an environment variable of the same name in upper snake case.
 | `--chrome-executable <path>` | `CHROME_EXECUTABLE` | auto-detected | Chrome binary. |
 | `--download-dir <path>` | `DOWNLOAD_DIR` | `~/.agentic-playwright-mcp/downloads` | Download directory for Chrome. |
 | `--keep-alive` | `KEEP_ALIVE` | disabled | Restarts daemon-managed Chrome if Chrome exits. `--no-keep-alive` and `KEEP_ALIVE=false` disable it. |
-| `--headless` | `HEADLESS` | auto | Runs daemon-managed Chrome with `--headless=new` (and `--password-store=basic` on Linux). Selected automatically on Linux when no display server exists; `--no-headless` or `HEADLESS=false` forces headed mode. |
+| `--headless` | `HEADLESS` | auto | Runs daemon-managed Chrome with `--headless=new` (and `--password-store=basic` on Linux when no D-Bus session bus exists). Selected automatically on Linux when no display server exists; `--no-headless` or `HEADLESS=false` forces headed mode. |
 | `--checkpoint-output-dir <path>` | `CHECKPOINT_OUTPUT_DIR` | `~/.agentic-playwright-mcp/checkpoints` | Root for checkpoint manifests, artifacts, and reports. |
 | `-V, --version` | | | Prints the package version. |
 | `-h, --help` | | | Prints help. |
@@ -55,10 +55,14 @@ Run `apmcp-daemon restart` to apply them.
 On Linux, if `DISPLAY` and `WAYLAND_DISPLAY` are unset (for example when an MCP host runs
 as a `systemd --user` service before the compositor starts), the daemon reads graphical
 session variables from `systemctl --user show-environment` and probes local Wayland/X11
-sockets before launching Chrome.
+sockets before launching Chrome. It ignores an imported display whose socket no longer
+exists.
 
 If no display server exists (a terminal-only VM), the daemon automatically launches Chrome
-with `--headless=new`, `--window-size=1280,800`, and `--password-store=basic`. To sign in
+with `--headless=new` and `--window-size=1280,800`. Without a D-Bus session bus it also
+passes `--password-store=basic`, so Chrome does not wait for a keyring. With a session bus,
+Chrome keeps the desktop keyring: cookies that a headed run encrypted with it cannot be
+read under the basic store. To sign in
 once on a headless VM without a display server, forward port `9223` over SSH
 (`ssh -L 9223:localhost:9223 <vm>`), open `chrome://inspect` in local Chrome, inspect the
 remote tab, and sign in through DevTools screencast; cookies persist in the VM profile.
@@ -85,3 +89,7 @@ and `/snap/bin/chromium`.
 
 `APMCP_DATA_DIR` overrides `~/.agentic-playwright-mcp` for the tab group registry, daemon
 lock/log files, and persisted refs. The test suites set it to a temporary directory.
+
+Version 1.2.2 and earlier kept the daemon lock and log in the system temp directory.
+Without `APMCP_DATA_DIR`, `apmcp-daemon status`, `stop`, and `restart` also find a daemon
+that an older release started from there.
