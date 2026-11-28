@@ -115,12 +115,11 @@ Match on a full URL where you can. A pattern is a substring match, so
 
 ## Recover Chrome without killing the session
 
-If every tool starts failing with a `connectOverCDP` timeout, one page has blocked the
-browser. The CDP HTTP endpoint usually still answers.
+If tools start failing with a `connectOverCDP` timeout, one page has blocked the browser.
+`browser_tabs` falls back to Chrome's HTTP CDP endpoints automatically so you can recover
+without leaving the tool loop:
 
-1. List the pages: `GET http://localhost:9223/json/list`.
-2. Find the offending page by URL or title.
-3. Close that one page: `GET http://localhost:9223/json/close/<id>`.
+1. List open tabs: `browser_tabs({ action: "list" })`.
+2. Close only the offending tab: `browser_tabs({ action: "close", targetId: "<id>" })`.
 
-Do not kill the Chrome process. That drops every authenticated tab, including the ones a
-person is using.
+Leave the Chrome process running so authenticated tabs stay intact.

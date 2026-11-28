@@ -55,3 +55,4 @@ Shared Chrome, isolated tabs. Fork of official `@playwright/mcp`.
 - `targetId` names a tab. Omit it and the first tab wins.
 - `groupId` hides other agents' tabs from list and close.
 - Cookies and SSO are shared. That is the point of one Chrome.
+- On a `connectOverCDP` timeout from a frozen page, list and close only the stuck tab via `browser_tabs` (it falls back to HTTP CDP) while keeping Chrome running.
