@@ -518,7 +518,15 @@ class ChromeDaemon {
 
     if (this.chromeProcess && !this.chromeProcess.killed) {
       this.log("Stopping Chrome...");
-      this.chromeProcess.kill();
+      if (process.platform !== "win32" && typeof this.chromeProcess.pid === "number") {
+        try {
+          process.kill(-this.chromeProcess.pid, "SIGTERM");
+        } catch {
+          this.chromeProcess.kill();
+        }
+      } else {
+        this.chromeProcess.kill();
+      }
     }
 
     this.cleanup();
