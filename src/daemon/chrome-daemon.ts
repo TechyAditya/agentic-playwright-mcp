@@ -10,7 +10,6 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { globSync } from "glob";
 import { resolveExtensions } from "../utils/extension-installer.js";
 import { loadUnpackedExtension } from "../browser/chrome-tab-groups.js";
 import { getDaemonLockFile, getDaemonLogFile } from "../utils/data-dir.js";
@@ -92,12 +91,73 @@ export interface ChromeLookup {
   glob: (pattern: string) => string[];
 }
 
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Expand simple `*` path-segment wildcards (such as Puppeteer/Playwright cache
+ * paths) using `node:fs` without pulling in external glob/minimatch packages.
+ */
+export function expandSimpleGlob(pattern: string): string[] {
+  const sep = pattern.includes("\\") && !pattern.includes("/") ? "\\" : "/";
+  const parts = pattern.split(sep);
+
+  let roots: string[];
+  let startIndex: number;
+  if (parts[0] === "") {
+    roots = [sep];
+    startIndex = 1;
+  } else if (/^[a-zA-Z]:$/.test(parts[0])) {
+    roots = [`${parts[0]}${sep}`];
+    startIndex = 1;
+  } else {
+    roots = ["."];
+    startIndex = 0;
+  }
+
+  let current = roots;
+  for (let i = startIndex; i < parts.length; i += 1) {
+    const segment = parts[i];
+    if (!segment) {
+      continue;
+    }
+    const next: string[] = [];
+    if (segment.includes("*")) {
+      const matcher = new RegExp(`^${segment.split("*").map(escapeRegExp).join(".*")}$`);
+      for (const dir of current) {
+        let entries: string[];
+        try {
+          entries = fs.readdirSync(dir);
+        } catch {
+          continue;
+        }
+        for (const entry of entries) {
+          if (matcher.test(entry)) {
+            next.push(dir === sep ? `${sep}${entry}` : path.join(dir, entry));
+          }
+        }
+      }
+    } else {
+      for (const dir of current) {
+        next.push(dir === sep ? `${sep}${segment}` : path.join(dir, segment));
+      }
+    }
+    current = next;
+    if (current.length === 0) {
+      break;
+    }
+  }
+
+  return current.filter((candidate) => fs.existsSync(candidate));
+}
+
 /**
  * Return the first candidate that exists. Glob patterns resolve to their newest match.
  */
 export function findChromeExecutable(
   candidates: string[],
-  lookup: ChromeLookup = { exists: (p) => fs.existsSync(p), glob: (p) => globSync(p) },
+  lookup: ChromeLookup = { exists: (p) => fs.existsSync(p), glob: (p) => expandSimpleGlob(p) },
 ): string | null {
   for (const candidate of candidates) {
     if (candidate.includes("*")) {

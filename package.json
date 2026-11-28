@@ -1,6 +1,6 @@
 {
   "name": "agentic-playwright-mcp",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Fork of official Playwright MCP with multi-agent tab isolation via targetId",
   "type": "module",
   "main": "./dist/index.js",
@@ -62,10 +62,9 @@
     "access": "public"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "adm-zip": "^0.6.1",
     "commander": "^12.1.0",
-    "glob": "^13.0.1",
     "playwright-checkpoint": "^0.3.0",
     "playwright-core": "^1.59.1",
     "ws": "^8.19.0"

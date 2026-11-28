@@ -4,6 +4,7 @@
  * License: MIT
  */
 
+import crypto from "node:crypto";
 import type { CDPSession, Locator, Page } from "playwright";
 import { withTimeout } from "../utils/with-timeout.js";
 import {
@@ -268,40 +269,36 @@ export async function evaluateViaPlaywright(opts: {
   restoreRoleRefsForTarget({ cdpUrl: opts.cdpUrl, targetId: opts.targetId, page });
   if (opts.ref) {
     const locator = refLocator(page, opts.ref);
-    // Use Function constructor at runtime to avoid esbuild adding __name helper
-    // which doesn't exist in the browser context
-
-    const elementEvaluator = new Function(
-      "el",
-      "fnBody",
-      `
-      "use strict";
-      try {
-        var candidate = eval("(" + fnBody + ")");
-        return typeof candidate === "function" ? candidate(el) : candidate;
-      } catch (err) {
-        throw new Error("Invalid evaluate function: " + (err && err.message ? err.message : String(err)));
-      }
-      `,
-    ) as (el: Element, fnBody: string) => unknown;
-    return await locator.evaluate(elementEvaluator, fnText);
-  }
-  // Use Function constructor at runtime to avoid esbuild adding __name helper
-  // which doesn't exist in the browser context
-
-  const browserEvaluator = new Function(
-    "fnBody",
-    `
-    "use strict";
-    try {
-      var candidate = eval("(" + fnBody + ")");
-      return typeof candidate === "function" ? candidate() : candidate;
-    } catch (err) {
-      throw new Error("Invalid evaluate function: " + (err && err.message ? err.message : String(err)));
+    const handle = await locator.elementHandle();
+    if (!handle) {
+      throw new Error(`Element not found for ref "${opts.ref}"`);
     }
-    `,
-  ) as (fnBody: string) => unknown;
-  return await page.evaluate(browserEvaluator, fnText);
+    try {
+      const frame = (await handle.ownerFrame()) ?? page.mainFrame();
+      const token = `__apmcp_eval_${crypto.randomUUID().replace(/-/g, "")}`;
+      await handle.evaluate((el, key) => {
+        (globalThis as Record<string, unknown>)[key] = el;
+      }, token);
+      try {
+        const wrapped =
+          `(() => { const __el = globalThis[${JSON.stringify(token)}]; ` +
+          `delete globalThis[${JSON.stringify(token)}]; ` +
+          `const __fn = (${fnText}); ` +
+          `return typeof __fn === "function" ? __fn(__el) : __fn; })()`;
+        return await frame.evaluate(wrapped);
+      } finally {
+        await frame
+          .evaluate((key) => {
+            delete (globalThis as Record<string, unknown>)[key];
+          }, token)
+          .catch(() => {});
+      }
+    } finally {
+      await handle.dispose().catch(() => {});
+    }
+  }
+  const wrapped = `(() => { const __fn = (${fnText}); return typeof __fn === "function" ? __fn() : __fn; })()`;
+  return await page.evaluate(wrapped);
 }
 
 export async function scrollIntoViewViaPlaywright(opts: {

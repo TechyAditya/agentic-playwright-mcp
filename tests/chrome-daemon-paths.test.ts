@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { chromeCandidatePaths, findChromeExecutable } from "../src/daemon/chrome-daemon.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  chromeCandidatePaths,
+  expandSimpleGlob,
+  findChromeExecutable,
+} from "../src/daemon/chrome-daemon.js";
 
 const HOME = "/home/tester";
 
@@ -92,5 +99,27 @@ describe("findChromeExecutable", () => {
     );
 
     expect(found).toBe("/usr/bin/google-chrome-stable");
+  });
+});
+
+describe("expandSimpleGlob", () => {
+  it("matches wildcard path segments on disk and returns existing files", () => {
+    const root = mkdtempSync(join(tmpdir(), "apmcp-glob-"));
+    try {
+      const older = join(root, "linux-126", "chrome-linux64", "chrome");
+      const newer = join(root, "linux-131", "chrome-linux64", "chrome");
+      mkdirSync(join(root, "linux-126", "chrome-linux64"), { recursive: true });
+      mkdirSync(join(root, "linux-131", "chrome-linux64"), { recursive: true });
+      writeFileSync(older, "");
+      writeFileSync(newer, "");
+
+      const matches = expandSimpleGlob(join(root, "linux-*", "chrome-linux*", "chrome")).sort();
+      expect(matches).toEqual([older, newer].sort());
+
+      const newest = findChromeExecutable([join(root, "linux-*", "chrome-linux*", "chrome")]);
+      expect(newest).toBe(newer);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
