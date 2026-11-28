@@ -78,6 +78,33 @@ describe("addChromeOptions", () => {
     expect(command.helpInformation()).toMatch(/^\s+--keep-alive\s/m);
     expect(command.helpInformation()).not.toMatch(/^\s+--no-keep-alive/m);
   });
+
+  it("leaves headless unset (auto) when neither the flag nor HEADLESS is set", () => {
+    expect(parseWith([]).headless).toBeUndefined();
+  });
+
+  it("enables headless from --headless or HEADLESS=true", () => {
+    expect(parseWith(["--headless"]).headless).toBe(true);
+
+    vi.stubEnv("HEADLESS", "true");
+    expect(parseWith([]).headless).toBe(true);
+  });
+
+  it("disables headless with --no-headless even when HEADLESS=true, and treats HEADLESS=false as false", () => {
+    vi.stubEnv("HEADLESS", "true");
+    expect(parseWith(["--no-headless"]).headless).toBe(false);
+
+    vi.stubEnv("HEADLESS", "false");
+    expect(parseWith([]).headless).toBe(false);
+    expect(parseWith(["--headless"]).headless).toBe(true);
+  });
+
+  it("hides --no-headless from help output", () => {
+    const command = addChromeOptions(new Command("test"));
+
+    expect(command.helpInformation()).toMatch(/^ {2}--headless\s/m);
+    expect(command.helpInformation()).not.toMatch(/^ {2}--no-headless/m);
+  });
 });
 
 describe("parseChromeExtensions", () => {

@@ -13,12 +13,16 @@ import { fileURLToPath } from "node:url";
 import { globSync } from "glob";
 import { resolveExtensions } from "../utils/extension-installer.js";
 import { loadUnpackedExtension } from "../browser/chrome-tab-groups.js";
+import { getDaemonLockFile, getDaemonLogFile } from "../utils/data-dir.js";
+import {
+  buildChromeLaunchArgs,
+  resolveLinuxDisplayEnv,
+  shouldUseHeadless,
+} from "./display-env.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DAEMON_LOCK_FILE = path.join(os.tmpdir(), "agentic-playwright-mcp-daemon.lock");
-const DAEMON_LOG_FILE = path.join(os.tmpdir(), "agentic-playwright-mcp-daemon.log");
 const CDP_PORT = 9223; // Use dedicated port to avoid conflicts with existing Chrome
 const DEFAULT_CHROME_PROFILE = path.join(os.homedir(), ".agentic-playwright-mcp", "chrome-profile");
 
@@ -28,6 +32,7 @@ interface ChromeDaemonConfig {
   chromeExecutable?: string;
   downloadDir?: string;
   keepAlive?: boolean;
+  headless?: boolean;
 }
 
 /**
@@ -171,24 +176,31 @@ class ChromeDaemon {
   }
 
   private isDaemonRunning(): boolean {
-    if (!fs.existsSync(DAEMON_LOCK_FILE)) {
+    const lockFile = getDaemonLockFile();
+    if (!fs.existsSync(lockFile)) {
       return false;
     }
 
     try {
-      const pid = parseInt(fs.readFileSync(DAEMON_LOCK_FILE, "utf-8").trim());
+      const pid = parseInt(fs.readFileSync(lockFile, "utf-8").trim());
       // Check if process is still running
       process.kill(pid, 0);
       return true;
     } catch {
       // Process not running, remove stale lock file
-      fs.unlinkSync(DAEMON_LOCK_FILE);
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {
+        // Already removed.
+      }
       return false;
     }
   }
 
   private createLockFile() {
-    fs.writeFileSync(DAEMON_LOCK_FILE, String(process.pid));
+    const lockFile = getDaemonLockFile();
+    fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+    fs.writeFileSync(lockFile, String(process.pid));
   }
 
   private async ensureChromeRunning() {
@@ -384,31 +396,33 @@ class ChromeDaemon {
       this.log(`Created Chrome profile directory: ${userDataDir}`);
     }
 
-    const args = [
-      `--remote-debugging-port=${CDP_PORT}`,
-      `--user-data-dir=${userDataDir}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--no-startup-window",
-      "--disable-background-networking",
-      "--disable-background-timer-throttling",
-      "--disable-backgrounding-occluded-windows",
-      "--disable-renderer-backgrounding",
-      `--download-default-directory=${this.config.downloadDir || path.join(os.homedir(), ".agentic-playwright-mcp", "downloads")}`,
-      // Stealth: make browser look like a normal user session
-      "--disable-blink-features=AutomationControlled",  // removes navigator.webdriver=true
-      "--disable-features=AutomationControllerForTesting",
-      "--disable-infobars",                              // removes "Chrome is being controlled" bar
-      "--disable-automation",                            // disables automation extension
-    ];
-
-    if (this.extensionPaths.length > 0) {
-      args.push(`--load-extension=${this.extensionPaths.join(",")}`);
+    const display = resolveLinuxDisplayEnv();
+    if (display.importedVars.length > 0) {
+      this.log(`Imported Linux session env: ${display.importedVars.join(", ")}`);
     }
+
+    const headless = shouldUseHeadless(this.config.headless, process.platform, display.hasDisplay);
+    if (headless && this.config.headless === undefined) {
+      this.log("No display server detected; launching Chrome in headless mode (--headless=new)");
+    } else if (headless) {
+      this.log("Launching Chrome in headless mode (--headless=new)");
+    }
+
+    const downloadDir =
+      this.config.downloadDir || path.join(os.homedir(), ".agentic-playwright-mcp", "downloads");
+    const args = buildChromeLaunchArgs({
+      cdpPort: CDP_PORT,
+      userDataDir,
+      downloadDir,
+      extensionPaths: this.extensionPaths,
+      headless,
+      platform: process.platform,
+    });
 
     this.chromeProcess = spawn(chromePath, args, {
       detached: true,
       stdio: "ignore",
+      env: display.env,
     });
 
     this.chromeProcess.on("exit", (code) => {
@@ -512,8 +526,13 @@ class ChromeDaemon {
   }
 
   private cleanup() {
-    if (fs.existsSync(DAEMON_LOCK_FILE)) {
-      fs.unlinkSync(DAEMON_LOCK_FILE);
+    const lockFile = getDaemonLockFile();
+    if (fs.existsSync(lockFile)) {
+      try {
+        fs.unlinkSync(lockFile);
+      } catch {
+        // Already removed.
+      }
     }
   }
 
@@ -525,7 +544,9 @@ class ChromeDaemon {
     console.error(logLine.trim());
 
     // Log to file
-    fs.appendFileSync(DAEMON_LOG_FILE, logLine);
+    const logFile = getDaemonLogFile();
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    fs.appendFileSync(logFile, logLine);
   }
 }
 

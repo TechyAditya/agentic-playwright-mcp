@@ -32,8 +32,10 @@ For clients that use JSON configuration, add:
 The command starts an MCP server over standard input and output. It waits for requests
 from an MCP client, so running it directly does not open a prompt or web page.
 
-Chrome starts when the client calls the first browser tool. The server uses one headed
-Chrome instance and stores its profile in `~/.agentic-playwright-mcp`.
+Chrome starts when the client calls the first browser tool. The server uses one shared
+Chrome instance and stores its profile in `~/.agentic-playwright-mcp`. On Linux without a
+display server (such as a terminal-only VM), it launches Chrome with `--headless=new`
+automatically; pass `--headless` to force headless mode anywhere.
 
 To restart Chrome if it exits, add `--keep-alive` to the arguments:
 

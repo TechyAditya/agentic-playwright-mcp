@@ -9,7 +9,6 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { fileURLToPath } from "node:url";
 import {
   addChromeOptions,
@@ -17,34 +16,38 @@ import {
   type ChromeConfig,
   type ChromeOptionValues,
 } from "../chrome-options.js";
+import { getDaemonLockFile, getDaemonLogFile } from "../utils/data-dir.js";
 
 const { version } = createRequire(import.meta.url)("../../package.json") as {
   version: string;
 };
 
-const DAEMON_LOCK_FILE = path.join(os.tmpdir(), "agentic-playwright-mcp-daemon.lock");
-const DAEMON_LOG_FILE = path.join(os.tmpdir(), "agentic-playwright-mcp-daemon.log");
-
 function isDaemonRunning(): boolean {
-  if (!fs.existsSync(DAEMON_LOCK_FILE)) {
+  const lockFile = getDaemonLockFile();
+  if (!fs.existsSync(lockFile)) {
     return false;
   }
 
   try {
-    const pid = parseInt(fs.readFileSync(DAEMON_LOCK_FILE, "utf-8").trim());
+    const pid = parseInt(fs.readFileSync(lockFile, "utf-8").trim());
     process.kill(pid, 0);
     return true;
   } catch {
-    fs.unlinkSync(DAEMON_LOCK_FILE);
+    try {
+      fs.unlinkSync(lockFile);
+    } catch {
+      // Already removed.
+    }
     return false;
   }
 }
 
 function getDaemonPid(): number | null {
-  if (!fs.existsSync(DAEMON_LOCK_FILE)) {
+  const lockFile = getDaemonLockFile();
+  if (!fs.existsSync(lockFile)) {
     return null;
   }
-  return parseInt(fs.readFileSync(DAEMON_LOCK_FILE, "utf-8").trim());
+  return parseInt(fs.readFileSync(lockFile, "utf-8").trim());
 }
 
 function startDaemon(config: ChromeConfig = {}) {
@@ -65,7 +68,7 @@ function startDaemon(config: ChromeConfig = {}) {
 
   daemon.unref();
   console.log("Chrome daemon started (PID:", daemon.pid + ")");
-  console.log("Log file:", DAEMON_LOG_FILE);
+  console.log("Log file:", getDaemonLogFile());
 }
 
 function stopDaemon() {
@@ -92,17 +95,18 @@ function statusDaemon() {
 
   console.log("Status: Running");
   console.log("PID:", pid);
-  console.log("Lock file:", DAEMON_LOCK_FILE);
-  console.log("Log file:", DAEMON_LOG_FILE);
+  console.log("Lock file:", getDaemonLockFile());
+  console.log("Log file:", getDaemonLogFile());
 }
 
 function showLogs() {
-  if (!fs.existsSync(DAEMON_LOG_FILE)) {
+  const logFile = getDaemonLogFile();
+  if (!fs.existsSync(logFile)) {
     console.log("No logs found");
     return;
   }
 
-  const logs = fs.readFileSync(DAEMON_LOG_FILE, "utf-8");
+  const logs = fs.readFileSync(logFile, "utf-8");
   console.log(logs);
 }
 
