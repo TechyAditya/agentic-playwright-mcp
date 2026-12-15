@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-15
+
+### Fixed
+
+- Preserve the real `PermissionStatus` (`EventTarget`) returned by
+  `navigator.permissions.query({ name: "notifications" })` in the stealth init script
+  instead of replacing it with a plain `{ state, onchange: null }` object. Sites that
+  attach `"change"` listeners to `PermissionStatus` (such as WhatsApp Web) previously
+  crashed with `TypeError: t.addEventListener is not a function`, and the override also
+  returned the non-spec state `"default"` instead of `"prompt"`. Only the headless
+  mismatch (`Notification.permission === "denied"` with `status.state === "prompt"`) is
+  now reconciled, on the real `PermissionStatus` instance.
+
 ## [1.3.1] - 2026-11-28
 
 ### Security

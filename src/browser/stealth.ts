@@ -74,14 +74,31 @@ export const STEALTH_SCRIPT = `
     };
   }
 
-  // 5. navigator.permissions — patch Notification permission query
+  // 5. navigator.permissions — keep the real PermissionStatus (EventTarget)
+  // and only reconcile the headless state mismatch where Notification.permission
+  // is 'denied' while permissions.query reports 'prompt'.
   const originalQuery = window.Permissions?.prototype?.query;
   if (originalQuery) {
     window.Permissions.prototype.query = function(parameters) {
-      if (parameters.name === 'notifications') {
-        return Promise.resolve({ state: Notification.permission, onchange: null });
+      const result = originalQuery.call(this, parameters);
+      if (parameters && parameters.name === 'notifications') {
+        return Promise.resolve(result).then((status) => {
+          if (
+            typeof Notification !== 'undefined' &&
+            Notification.permission === 'denied' &&
+            status &&
+            status.state === 'prompt'
+          ) {
+            Object.defineProperty(status, 'state', {
+              get: () => 'denied',
+              enumerable: true,
+              configurable: true,
+            });
+          }
+          return status;
+        });
       }
-      return originalQuery.call(this, parameters);
+      return result;
     };
   }
 
